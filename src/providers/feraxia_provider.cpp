@@ -5,6 +5,7 @@
 #include "log.h"
 
 #include <cctype>
+#include <filesystem>
 
 namespace {
 bool ValidAppId(const std::string& value) {
@@ -27,6 +28,9 @@ bool ValidRelativePath(const std::string& value) {
 }
 
 bool FeraxiaProvider::Init(const std::string& configPath) {
+    std::lock_guard lock(m_authMutex);
+    m_configPath = configPath;
+    m_rejected = false;
     auto store = CreateTokenStore();
     if (!store) return false;
     const auto root = Json::Parse(store->Read(configPath));
@@ -40,6 +44,7 @@ bool FeraxiaProvider::Init(const std::string& configPath) {
 }
 
 void FeraxiaProvider::Shutdown() {
+    std::lock_guard lock(m_authMutex);
     if (m_transport) m_transport->Shutdown();
     m_transport.reset();
     m_credential.clear();
@@ -47,7 +52,28 @@ void FeraxiaProvider::Shutdown() {
 }
 
 bool FeraxiaProvider::IsAuthenticated() const {
-    return m_transport && m_transport->IsReady() && !m_credential.empty();
+    std::lock_guard lock(m_authMutex);
+    return ReadyLocked();
+}
+
+bool FeraxiaProvider::ReadyLocked() const {
+    if (!m_transport || !m_transport->IsReady() || m_credential.empty()) return false;
+    if (!m_rejected) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < m_nextCheck) return false;
+    m_nextCheck = now + std::chrono::seconds(2);
+    auto store = CreateTokenStore();
+    if (!store) return false;
+    const auto root = Json::Parse(store->Read(m_configPath));
+    auto credential = root["credential"].str();
+    auto origin = root["api_url"].str();
+    while (!origin.empty() && origin.back() == '/') origin.pop_back();
+    if (origin != m_apiUrl || credential.empty() || credential == m_credential)
+        return false;
+    m_credential = std::move(credential);
+    m_rejected = false;
+    LOG("[Feraxia] Cloud credential replaced, resuming sync");
+    return true;
 }
 
 bool FeraxiaProvider::ParsePath(const std::string& path, std::string& appId, std::string& relativePath) const {
@@ -62,10 +88,28 @@ bool FeraxiaProvider::ParsePath(const std::string& path, std::string& appId, std
 HttpUtil::HttpResp FeraxiaProvider::Request(const char* method, const std::string& path,
                                             const std::string& body,
                                             const std::vector<std::string>& headers) {
-    if (!IsAuthenticated()) return {};
+    std::string credential;
+    {
+        std::lock_guard lock(m_authMutex);
+        if (!ReadyLocked()) return {};
+        credential = m_credential;
+    }
     std::vector<std::string> requestHeaders = headers;
-    requestHeaders.push_back("Authorization: Bearer " + m_credential);
-    return m_transport->RequestUrl(method, m_apiUrl + path, body, requestHeaders);
+    requestHeaders.push_back("Authorization: Bearer " + credential);
+    auto response = m_transport->RequestUrl(method, m_apiUrl + path, body, requestHeaders);
+    if (response.status == 401) {
+        std::lock_guard lock(m_authMutex);
+        // A late response for the old credential must not pause a renewed session.
+        if (!m_rejected && credential == m_credential) {
+            m_rejected = true;
+            m_nextCheck = {};
+            std::error_code error;
+            std::filesystem::create_directory(std::filesystem::u8path(m_configPath + ".reauth"), error);
+            if (error) LOG("[Feraxia] Could not request credential renewal");
+            LOG("[Feraxia] Cloud authorization failed. Sync paused until Feraxia renews access.");
+        }
+    }
+    return response;
 }
 
 bool FeraxiaProvider::Upload(const std::string& path, const uint8_t* data, size_t len) {
