@@ -3,7 +3,9 @@
 #include "cloud_provider.h"
 #include "cloud_provider_base.h"
 
+#include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 
 class FeraxiaProvider : public ICloudProvider {
@@ -21,12 +23,17 @@ public:
                      bool* outComplete = nullptr) override;
 
 private:
+    bool ReadyLocked() const;
     bool ParsePath(const std::string& path, std::string& appId, std::string& relativePath) const;
     HttpUtil::HttpResp Request(const char* method, const std::string& path,
                                const std::string& body = {},
                                const std::vector<std::string>& headers = {});
 
     std::string m_apiUrl;
-    std::string m_credential;
+    std::string m_configPath;
+    mutable std::mutex m_authMutex;
+    mutable std::string m_credential;
+    mutable bool m_rejected = false;
+    mutable std::chrono::steady_clock::time_point m_nextCheck{};
     std::unique_ptr<IHttpTransport> m_transport;
 };

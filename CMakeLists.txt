@@ -234,6 +234,15 @@ endif()
 # ── Tests ───────────────────────────────────────────────────────────────
 
 enable_testing()
+if(WIN32)
+    add_executable(feraxia_provider_tests
+        tests/feraxia_provider_tests.cpp
+        src/providers/feraxia_provider.cpp
+        src/common/json.cpp
+        src/platform/win/http_util.cpp)
+    target_include_directories(feraxia_provider_tests PRIVATE src/common src/providers src/platform/win)
+    add_test(NAME feraxia_provider_tests COMMAND feraxia_provider_tests)
+endif()
 
 if(EXISTS ${CMAKE_SOURCE_DIR}/tests/autocloud_native_tests.cpp)
     add_compile_definitions(CR_RELEASE_VERSION="${CR_RELEASE_VERSION}")
