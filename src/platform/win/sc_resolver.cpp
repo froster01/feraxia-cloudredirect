@@ -102,7 +102,8 @@ static uintptr_t ResolveServiceTransportVtable() {
 
 // The CAppInfoCache offset inside CSteamEngine differs between Steam builds
 // (0xE68 up to build 1788652215, 0x1208 from build 1791918634, 0x1290 from
-// build 1794424036). Rather than listing offsets, every `mov reg, [rip+global]`
+// build 1794424036, 0x1368 on build 1797451042). Rather than hardcoding
+// offsets, every `mov reg, [rip+global]`
 // followed by `lea reg, [reg + disp32]` votes for its (global, disp) pair. The
 // engine's CAppInfoCache is by far the most common pair (~340 hits against ~23
 // for the runner-up on every known build); a weak or ambiguous winner is rejected.
@@ -152,7 +153,10 @@ static uintptr_t ResolveGlobalEngine(uintptr_t scBase, uint32_t* outAppInfoCache
                 }
             }
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // A partial scan cannot establish the margin over the runner-up.
+        return 0;
+    }
 
     const EngineVote* best = nullptr;
     int secondCount = 0;
